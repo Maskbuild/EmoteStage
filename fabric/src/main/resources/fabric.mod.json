@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "emotestage",
+  "version": "${version}",
+  "name": "EmoteStage",
+  "description": "Sleek dark-translucent 3D Gallery, Split-View interactive preview, and performance optimization addon for Emotecraft.",
+  "authors": [
+    "Maskbuild"
+  ],
+  "contact": {
+    "homepage": "https://github.com/Maskbuild/EmoteStage",
+    "sources": "https://github.com/Maskbuild/EmoteStage",
+    "issues": "https://github.com/Maskbuild/EmoteStage/issues"
+  },
+  "license": "GPL-3.0-or-later",
+  "icon": "assets/emotestage/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.mb.emotcraft.fabric.MbEmotcraftFabricClient"
+    ]
+  },
+  "mixins": [
+    "mb_emotcraft.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.20.1",
+    "java": ">=17",
+    "emotecraft": ">=2.2.0"
+  }
+}
