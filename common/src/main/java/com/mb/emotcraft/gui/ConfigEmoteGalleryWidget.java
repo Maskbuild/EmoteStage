@@ -171,7 +171,7 @@ public class ConfigEmoteGalleryWidget implements
                                 y + modelAreaH - 3,
                                 scale,
                                 0.0f,
-                                isHovered,
+                                isHovered && !scrollbar.isDragging(),
                                 true
                         );
                     }
@@ -230,13 +230,28 @@ public class ConfigEmoteGalleryWidget implements
             return true;
         }
 
-        if (button == 0 && mouseX >= left && mouseX <= left + width && mouseY >= top && mouseY <= bottom) {
+        if ((button == 0 || button == 1) && mouseX >= left && mouseX <= left + width && mouseY >= top && mouseY <= bottom) {
             if (hoveredEntry != null) {
                 selectedEntry = hoveredEntry;
                 return true;
             }
         }
         return false;
+    }
+
+    public boolean jumpPage(int direction) {
+        int viewH = Math.max(1, bottom - top);
+        float maxScroll = getMaxScroll();
+        if (direction == 0) {
+            scrollOffset = 0.0f;
+            return true;
+        }
+        if (direction == Integer.MAX_VALUE) {
+            scrollOffset = maxScroll;
+            return true;
+        }
+        scrollOffset = Mth.clamp(scrollOffset + direction * (viewH * 0.85f), 0.0f, maxScroll);
+        return true;
     }
 
     @Override

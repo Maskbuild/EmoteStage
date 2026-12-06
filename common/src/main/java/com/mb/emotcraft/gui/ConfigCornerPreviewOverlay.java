@@ -26,15 +26,18 @@ public final class ConfigCornerPreviewOverlay {
             return;
         }
 
-        int boxW = Math.min(130, Math.max(96, screenWidth / 5));
-        int boxH = Math.min(155, Math.max(115, screenHeight / 2 - 20));
+        int boxW = computeBoxWidth(screenWidth);
+        int boxH = computeBoxHeight(screenHeight);
         int boxX = screenWidth - boxW - 12;
-        int boxY = screenHeight - boxH - 36;
+        int boxY = screenHeight - boxH - 12;
 
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().translate(0.0f, 0.0f, -200.0f);
         guiGraphics.fill(boxX, boxY, boxX + boxW, boxY + boxH, BOX_BG);
+        guiGraphics.pose().popPose();
         guiGraphics.renderOutline(boxX, boxY, boxW, boxH, BOX_BORDER);
 
-        int scale = Math.max(22, Math.min(boxW, boxH - 28) / 3);
+        int scale = Math.max(28, Math.min(boxW - 14, boxH - 32) / 2 - 4);
         PREVIEW_RENDERER.renderPreview(
                 guiGraphics,
                 selectedEmote,
@@ -60,5 +63,13 @@ public final class ConfigCornerPreviewOverlay {
             String clippedAuthor = font.plainSubstrByWidth(author, boxW - 10);
             guiGraphics.drawCenteredString(font, clippedAuthor, boxX + boxW / 2, boxY + boxH - 10, 0xFFFBBF24);
         }
+    }
+
+    public static int computeBoxWidth(int screenWidth) {
+        return Math.min(185, Math.max(120, (int) (screenWidth * 0.22f)));
+    }
+
+    public static int computeBoxHeight(int screenHeight) {
+        return Math.min(220, Math.max(145, (int) (screenHeight * 0.43f)));
     }
 }

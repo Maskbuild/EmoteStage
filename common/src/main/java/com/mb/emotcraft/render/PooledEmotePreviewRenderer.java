@@ -15,35 +15,51 @@ import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.MissingTextureAtlasSprite;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Quaternionf;
+import org.lwjgl.opengl.GL11;
 
 import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * Pooled 3D emote preview renderer.
  * Only one animated dummy player ticks at 20 TPS (for hover or selected preview),
- * while idle gallery cards use a static dummy posed at frame 0 to eliminate lag.
+ * while idle gallery cards use cached PNG icons or an LRU pool of static posed dummies to eliminate lag.
  */
 public final class PooledEmotePreviewRenderer {
 
     private static final long TICK_INTERVAL_NS = 50_000_000L; // 20 TPS
+    private static final int MAX_STATIC_DUMMIES = 24;
 
     private PreviewDummyPlayer animatedDummy;
-    private PreviewDummyPlayer staticDummy;
     private UUID activeEmoteId;
-    private UUID staticEmoteId;
     private long lastTickTimeNs = 0L;
+
+    private final Map<UUID, PreviewDummyPlayer> staticDummyPool = new LinkedHashMap<>(32, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<UUID, PreviewDummyPlayer> eldest) {
+            return size() > MAX_STATIC_DUMMIES;
+        }
+    };
+    private final Map<UUID, ResourceLocation> iconCache = new HashMap<>();
+    private final Set<UUID> missingIconCache = new HashSet<>();
 
     public void reset() {
         if (animatedDummy != null) {
             ((IEmotePlayerEntity<?>) animatedDummy).stopEmote();
         }
-        if (staticDummy != null) {
-            ((IEmotePlayerEntity<?>) staticDummy).stopEmote();
+        for (PreviewDummyPlayer dummy : staticDummyPool.values()) {
+            ((IEmotePlayerEntity<?>) dummy).stopEmote();
         }
+        staticDummyPool.clear();
+        iconCache.clear();
+        missingIconCache.clear();
         activeEmoteId = null;
-        staticEmoteId = null;
         lastTickTimeNs = 0L;
     }
 
@@ -55,9 +71,8 @@ public final class PooledEmotePreviewRenderer {
         if (animatedDummy == null || animatedDummy.level() != mc.level) {
             GameProfile emptyNameProfile = new GameProfile(mc.player.getUUID(), "");
             animatedDummy = new PreviewDummyPlayer(mc.level, emptyNameProfile);
-            staticDummy = new PreviewDummyPlayer(mc.level, emptyNameProfile);
+            staticDummyPool.clear();
             activeEmoteId = null;
-            staticEmoteId = null;
         }
         return true;
     }
@@ -143,6 +158,14 @@ public final class PooledEmotePreviewRenderer {
                 }
                 return;
             }
+            if (clipWidth <= 24 && clipHeight <= 24) {
+                String label = holder.name != null ? holder.name.getString().trim() : "?";
+                String badge = label.isEmpty() ? "?" : label.substring(0, Math.min(2, label.length())).toUpperCase();
+                guiGraphics.fill(clipX, clipY, clipX + clipWidth, clipY + clipHeight, 0x6627272A);
+                guiGraphics.renderOutline(clipX, clipY, clipWidth, clipHeight, 0x44FFFFFF);
+                guiGraphics.drawCenteredString(Minecraft.getInstance().font, badge, centerX, clipY + Math.max(1, (clipHeight - 8) / 2), 0xFFE4E4E7);
+                return;
+            }
         }
 
         if (!ensureDummies()) {
@@ -172,7 +195,12 @@ public final class PooledEmotePreviewRenderer {
         Minecraft mc = Minecraft.getInstance();
         boolean prevHideGui = mc.options.hideGui;
         mc.options.hideGui = true;
+        guiGraphics.pose().pushPose();
+        // Push entity well forward in Z so large scales/animations never clip into the background plane
+        guiGraphics.pose().translate(0.0f, 0.0f, Math.max(120.0f, scale * 1.5f));
         try {
+            // Clear depth inside scissor so world/background depth cannot overlap with the 3D emote
+            RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
             InventoryScreen.renderEntityInInventory(
                     guiGraphics,
                     centerX,
@@ -182,30 +210,53 @@ public final class PooledEmotePreviewRenderer {
                     camera,
                     targetDummy
             );
+            // Clear depth inside scissor after rendering so foreground text/hints (e.g. "Drag to rotate") stay on top
+            RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
         } finally {
+            guiGraphics.pose().popPose();
             mc.options.hideGui = prevHideGui;
             guiGraphics.disableScissor();
         }
     }
 
     private PreviewDummyPlayer prepareStaticDummy(EmoteHolder holder) {
-        KeyframeAnimation anim = holder.getEmote();
         UUID id = holder.getUuid();
-        if (!id.equals(staticEmoteId) && anim != null) {
-            staticEmoteId = id;
-            IEmotePlayerEntity<?> playerEntity = (IEmotePlayerEntity<?>) staticDummy;
+        PreviewDummyPlayer cached = staticDummyPool.get(id);
+        if (cached != null) {
+            return cached;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        GameProfile emptyNameProfile = new GameProfile(mc.player.getUUID(), "");
+        PreviewDummyPlayer dummy = new PreviewDummyPlayer(mc.level, emptyNameProfile);
+        KeyframeAnimation anim = holder.getEmote();
+        if (anim != null) {
+            IEmotePlayerEntity<?> playerEntity = (IEmotePlayerEntity<?>) dummy;
             int startTick = Math.max(0, Math.min(anim.beginTick, anim.endTick));
             playerEntity.playEmote(anim, startTick, true);
         }
-        return staticDummy;
+        staticDummyPool.put(id, dummy);
+        return dummy;
     }
 
-    private static ResourceLocation resolveIcon(EmoteHolder holder) {
-        if (holder == null || !(holder.getIconIdentifier() instanceof IdentifierImpl idImpl)) {
+    private ResourceLocation resolveIcon(EmoteHolder holder) {
+        if (holder == null) {
+            return null;
+        }
+        UUID id = holder.getUuid();
+        ResourceLocation cached = iconCache.get(id);
+        if (cached != null) {
+            return cached;
+        }
+        if (missingIconCache.contains(id)) {
+            return null;
+        }
+        if (!(holder.getIconIdentifier() instanceof IdentifierImpl idImpl)) {
+            missingIconCache.add(id);
             return null;
         }
         ResourceLocation loc = idImpl.get();
         if (loc == null) {
+            missingIconCache.add(id);
             return null;
         }
 
@@ -225,14 +276,17 @@ public final class PooledEmotePreviewRenderer {
                         }
                     }
                 } catch (Exception ignored) {
+                    missingIconCache.add(id);
                     return null;
                 }
             }
         }
 
         if (tex == null || tex == MissingTextureAtlasSprite.getTexture()) {
+            missingIconCache.add(id);
             return null;
         }
+        iconCache.put(id, loc);
         return loc;
     }
 

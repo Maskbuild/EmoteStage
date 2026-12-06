@@ -16,6 +16,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.Collections;
 import java.util.List;
@@ -225,8 +226,11 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
         updateAnimations();
 
-        // 80% black background
+        // 80% black background pushed further back in Z so 3D previews never clip with it
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().translate(0.0f, 0.0f, -400.0f);
         guiGraphics.fill(0, 0, this.width, this.height, BG_80_BLACK);
+        guiGraphics.pose().popPose();
 
         // Diagnostic warning banner (only shown if BendyLib / PlayerAnimator missing or broken joints)
         renderWarningBanner(guiGraphics);
@@ -307,48 +311,7 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
                     if (isHovered) {
                         newHovered = entry;
                     }
-                    boolean isSelected = selectedEntry != null && selectedEntry.holder.getUuid().equals(entry.holder.getUuid());
-
-                    int bg = isSelected ? CARD_SELECTED_BG : (isHovered ? CARD_HOVER_BG : CARD_BG);
-                    int border = isSelected ? CARD_SELECTED_BORDER : (entry.hasWarning() ? WARNING_BORDER : CARD_BORDER);
-
-                    guiGraphics.fill(x, y, x + cardW, y + cardH, bg);
-                    guiGraphics.renderOutline(x, y, cardW, cardH, border);
-
-                    // 3D model preview area (top ~68% of card)
-                    int modelAreaH = Math.max(28, cardH - 28);
-                    int clipTop = Math.max(gridY, y + 2);
-                    int clipBottom = Math.min(gridBottom, y + modelAreaH);
-                    if (clipBottom > clipTop + 4) {
-                        int scale = Math.max(14, Math.min(cardW, modelAreaH) / 3);
-                        gridHoverRenderer.renderPreview(
-                                guiGraphics,
-                                entry.holder,
-                                x + 2,
-                                clipTop,
-                                cardW - 4,
-                                clipBottom - clipTop,
-                                x + cardW / 2,
-                                y + modelAreaH - 4,
-                                scale,
-                                0.0f,
-                                isHovered,
-                                true
-                        );
-                    }
-
-                    // Name & Author
-                    String nameText = this.font.plainSubstrByWidth(entry.displayName, cardW - 8);
-                    guiGraphics.drawCenteredString(this.font, nameText, x + cardW / 2, y + cardH - 22, 0xFFFFFFFF);
-
-                    if (!entry.author.isEmpty()) {
-                        String authorText = this.font.plainSubstrByWidth(entry.author, cardW - 8);
-                        guiGraphics.drawCenteredString(this.font, authorText, x + cardW / 2, y + cardH - 11, 0xFFA1A1AA);
-                    }
-
-                    if (entry.hasWarning()) {
-                        guiGraphics.drawString(this.font, "!", x + cardW - 8, y + 3, 0xFFF59E0B, true);
-                    }
+                    renderGalleryCard(guiGraphics, entry, x, y, cardW, cardH, gridY, gridBottom, isHovered);
                 }
             }
         } finally {
@@ -374,6 +337,59 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         }
     }
 
+    private void renderGalleryCard(
+            GuiGraphics guiGraphics,
+            EmoteEntry entry,
+            int x,
+            int y,
+            int cardW,
+            int cardH,
+            int gridY,
+            int gridBottom,
+            boolean isHovered
+    ) {
+        boolean isSelected = selectedEntry != null && selectedEntry.holder.getUuid().equals(entry.holder.getUuid());
+
+        int bg = isSelected ? CARD_SELECTED_BG : (isHovered ? CARD_HOVER_BG : CARD_BG);
+        int border = isSelected ? CARD_SELECTED_BORDER : (entry.hasWarning() ? WARNING_BORDER : CARD_BORDER);
+
+        guiGraphics.fill(x, y, x + cardW, y + cardH, bg);
+        guiGraphics.renderOutline(x, y, cardW, cardH, border);
+
+        int modelAreaH = Math.max(28, cardH - 28);
+        int clipTop = Math.max(gridY, y + 2);
+        int clipBottom = Math.min(gridBottom, y + modelAreaH);
+        if (clipBottom > clipTop + 4) {
+            int scale = Math.max(14, Math.min(cardW, modelAreaH) / 3);
+            gridHoverRenderer.renderPreview(
+                    guiGraphics,
+                    entry.holder,
+                    x + 2,
+                    clipTop,
+                    cardW - 4,
+                    clipBottom - clipTop,
+                    x + cardW / 2,
+                    y + modelAreaH - 4,
+                    scale,
+                    0.0f,
+                    isHovered,
+                    true
+            );
+        }
+
+        String nameText = this.font.plainSubstrByWidth(entry.displayName, cardW - 8);
+        guiGraphics.drawCenteredString(this.font, nameText, x + cardW / 2, y + cardH - 22, 0xFFFFFFFF);
+
+        if (!entry.author.isEmpty()) {
+            String authorText = this.font.plainSubstrByWidth(entry.author, cardW - 8);
+            guiGraphics.drawCenteredString(this.font, authorText, x + cardW / 2, y + cardH - 11, 0xFFA1A1AA);
+        }
+
+        if (entry.hasWarning()) {
+            guiGraphics.drawString(this.font, "!", x + cardW - 8, y + 3, 0xFFF59E0B, true);
+        }
+    }
+
     private void renderSplitRightPanel(GuiGraphics guiGraphics, int mouseX, int mouseY) {
         int dividerX = (int) (this.width * 0.50f);
         int panelX = dividerX + 12;
@@ -390,7 +406,10 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         // 3D Preview Box (upper ~62% of right panel)
         int detailsH = 74;
         int previewH = Math.max(80, (panelBottom - panelTop) - detailsH - 8);
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().translate(0.0f, 0.0f, -200.0f);
         guiGraphics.fill(panelX, panelTop, panelX + panelW, panelTop + previewH, 0x4409090B);
+        guiGraphics.pose().popPose();
         guiGraphics.renderOutline(panelX, panelTop, panelW, previewH, 0x33FFFFFF);
 
         int scale = Math.max(24, Math.min(panelW, previewH) / 3);
@@ -554,6 +573,28 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
             splitTarget = 0.0f;
             splitAnimStartMs = System.currentTimeMillis();
             splitPreviewRenderer.reset();
+            return true;
+        }
+        boolean ctrl = (modifiers & GLFW.GLFW_MOD_CONTROL) != 0;
+        if (ctrl && keyCode == GLFW.GLFW_KEY_F && searchBox != null) {
+            this.setFocused(searchBox);
+            return true;
+        }
+        int viewH = Math.max(1, getGridBottom() - getGridTop());
+        if (keyCode == GLFW.GLFW_KEY_PAGE_DOWN) {
+            targetScroll = Mth.clamp(targetScroll + viewH * 0.85f, 0.0f, getMaxScroll());
+            return true;
+        }
+        if (keyCode == GLFW.GLFW_KEY_PAGE_UP) {
+            targetScroll = Mth.clamp(targetScroll - viewH * 0.85f, 0.0f, getMaxScroll());
+            return true;
+        }
+        if (ctrl && keyCode == GLFW.GLFW_KEY_HOME) {
+            targetScroll = 0.0f;
+            return true;
+        }
+        if (ctrl && keyCode == GLFW.GLFW_KEY_END) {
+            targetScroll = getMaxScroll();
             return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
