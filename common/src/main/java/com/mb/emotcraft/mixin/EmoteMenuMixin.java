@@ -1,13 +1,16 @@
 package com.mb.emotcraft.mixin;
 
+import com.mb.emotcraft.EmoteCacheManager;
 import com.mb.emotcraft.gui.ConfigBoundKeysOverlay;
 import com.mb.emotcraft.gui.ConfigCornerPreviewOverlay;
 import com.mb.emotcraft.gui.ConfigEmoteGalleryWidget;
+import com.mb.emotcraft.gui.ViewModeToggleButton;
 import io.github.kosmx.emotes.arch.gui.EmoteMenuImpl;
 import io.github.kosmx.emotes.arch.gui.screen.AbstractControlledModScreen;
 import io.github.kosmx.emotes.main.EmoteHolder;
 import io.github.kosmx.emotes.main.screen.widget.IEmoteListWidgetHelper;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -24,27 +27,85 @@ public abstract class EmoteMenuMixin extends AbstractControlledModScreen {
     @Unique
     private final ConfigBoundKeysOverlay mb$boundKeysOverlay = new ConfigBoundKeysOverlay();
 
+    @Unique
+    private ViewModeToggleButton mb$viewModeButton = null;
+
+    @Unique
+    private int mb$countX = 0;
+
+    @Unique
+    private int mb$countY = 0;
+
     protected EmoteMenuMixin(Component title, Screen parent) {
         super(title, parent);
+    }
+
+    @Override
+    public void init() {
+        super.init();
+        mb$viewModeButton = null;
+        if (this.master instanceof EmoteMenuAccessor accessor) {
+            if (accessor.mb$getEmoteList() instanceof ConfigEmoteGalleryWidget gallery) {
+                gallery.setOnEmoteSelected(mb$cornerPreview::show);
+            }
+            if (accessor.mb$getSearchBox() instanceof EditBox searchBox) {
+                int listRight = searchBox.getX() + searchBox.getWidth();
+                if (accessor.mb$getEmoteList() instanceof ConfigEmoteGalleryWidget gallery) {
+                    listRight = gallery.getLeft() + gallery.getWidth();
+                }
+                int reservedForCountAndToggle = 24 + 62;
+                int newSearchW = Math.max(80, (listRight - searchBox.getX()) - reservedForCountAndToggle);
+                searchBox.setWidth(newSearchW);
+
+                int btnX = searchBox.getX() + newSearchW + 4;
+                int btnY = searchBox.getY();
+                mb$viewModeButton = new ViewModeToggleButton(btnX, btnY, () -> {
+                    if (accessor.mb$getEmoteList() instanceof ConfigEmoteGalleryWidget gallery) {
+                        gallery.resetScrollAndHover();
+                    }
+                });
+                this.addRenderableWidget(mb$viewModeButton);
+                mb$countX = btnX + 24;
+                mb$countY = btnY + 6;
+            }
+        }
+    }
+
+    @Unique
+    private EmoteHolder mb$getSelectedEmote() {
+        if (this.master instanceof EmoteMenuAccessor accessor) {
+            IEmoteListWidgetHelper<?, ?> list = accessor.mb$getEmoteList();
+            if (list != null && list.getSelectedEntry() != null) {
+                return list.getSelectedEntry().getEmote();
+            }
+        }
+        return null;
     }
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
         super.render(guiGraphics, mouseX, mouseY, partialTick);
 
-        EmoteHolder selected = null;
-        if (this.master instanceof EmoteMenuAccessor accessor) {
-            IEmoteListWidgetHelper<?, ?> list = accessor.mb$getEmoteList();
-            if (list != null && list.getSelectedEntry() != null) {
-                selected = list.getSelectedEntry().getEmote();
+        if (mb$viewModeButton != null && this.master instanceof EmoteMenuAccessor accessor) {
+            int total = EmoteCacheManager.getTotalCount();
+            int shown = total;
+            if (accessor.mb$getEmoteList() instanceof ConfigEmoteGalleryWidget gallery) {
+                shown = gallery.getFilteredCount();
             }
+            String countText = (shown == total) ? (total + " Emotes") : (shown + " / " + total);
+            guiGraphics.drawString(this.font, countText, mb$countX, mb$countY, 0xFFD4D4D8, true);
         }
-        mb$cornerPreview.render(guiGraphics, this.width, this.height, selected);
+
         mb$boundKeysOverlay.render(guiGraphics, this.width, this.height, mouseX, mouseY);
+        mb$cornerPreview.render(guiGraphics, this.width, this.height, mb$getSelectedEmote(), mouseX, mouseY);
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        EmoteHolder selected = mb$getSelectedEmote();
+        if (mb$cornerPreview.mouseClicked(mouseX, mouseY, button, this.width, this.height, selected)) {
+            return true;
+        }
         if (mb$boundKeysOverlay.mouseClicked(mouseX, mouseY, button, this.width, this.height, this.master)) {
             return true;
         }
@@ -68,6 +129,9 @@ public abstract class EmoteMenuMixin extends AbstractControlledModScreen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (mb$cornerPreview.mouseDragged(mouseX, mouseY, button)) {
+            return true;
+        }
         if (mb$boundKeysOverlay.mouseDragged(mouseY, button, this.width, this.height)) {
             return true;
         }
@@ -76,6 +140,9 @@ public abstract class EmoteMenuMixin extends AbstractControlledModScreen {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (mb$cornerPreview.mouseReleased(button)) {
+            return true;
+        }
         if (mb$boundKeysOverlay.mouseReleased(button)) {
             return true;
         }
@@ -84,6 +151,10 @@ public abstract class EmoteMenuMixin extends AbstractControlledModScreen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE && mb$cornerPreview.isVisible(mb$getSelectedEmote())) {
+            mb$cornerPreview.hide();
+            return true;
+        }
         if (mb$boundKeysOverlay.keyPressed(keyCode, scanCode, modifiers, this.master)) {
             return true;
         }

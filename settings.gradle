@@ -7,6 +7,13 @@ pluginManagement {
     }
 }
 
-include("common", "fabric", "forge")
+include("common")
+def platforms = (startParameter.projectProperties["enabled_platforms"] ?: providers.gradleProperty("enabled_platforms").getOrElse("fabric,forge")).split(",")*.trim()
+if (platforms.contains("fabric")) {
+    include("fabric")
+}
+if (platforms.contains("forge")) {
+    include("forge")
+}
 
 rootProject.name = "EmoteStage"

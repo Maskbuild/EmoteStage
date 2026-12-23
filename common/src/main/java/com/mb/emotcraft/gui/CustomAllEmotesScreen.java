@@ -1,5 +1,8 @@
 package com.mb.emotcraft.gui;
 
+import com.mb.emotcraft.CrafOpsCompatHelper;
+import com.mb.emotcraft.CrafOpsCompatHelper.ItemKind;
+import com.mb.emotcraft.CrafOpsCompatHelper.ListItem;
 import com.mb.emotcraft.EmoteCacheManager;
 import com.mb.emotcraft.EmoteCacheManager.EmoteEntry;
 import com.mb.emotcraft.render.PooledEmotePreviewRenderer;
@@ -23,9 +26,9 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Custom All-Emotes screen combining:
- * - Screen 2: 80% black translucent 6-column Gallery Mode with hover animations
- * - Screen 3: Smoothly animated Split View (3-column Gallery left | 3D draggable looping preview + details right)
+ * Custom All-Emotes screen:
+ * Always uses Split View layout (list/gallery left | 3D preview right, blank when nothing selected).
+ * Supports Table mode (default, no hover preview) and Gallery mode, plus optional CrafOps-Compat folders.
  */
 public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGraphics, Screen> {
 
@@ -39,7 +42,7 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     private static final int WARNING_BG = 0xBB451A03;
     private static final int WARNING_BORDER = 0xFFF59E0B;
     private static final long DOUBLE_CLICK_MS = 240L;
-    private static final long TRANSITION_MS = 240L;
+    private static final int GRID_COLS = 3;
 
     private final Screen parent;
     private final PooledEmotePreviewRenderer gridHoverRenderer = new PooledEmotePreviewRenderer();
@@ -47,19 +50,19 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     private final ScrollbarHelper scrollbar = new ScrollbarHelper();
 
     private EditBox searchBox;
+    private ViewModeToggleButton viewModeButton;
     private Button configButton;
     private Button cancelButton;
 
     private List<EmoteEntry> filteredEntries = Collections.emptyList();
+    private List<ListItem> displayItems = Collections.emptyList();
+    private String currentFolder = "";
+
     private EmoteEntry selectedEntry = null;
-    private EmoteEntry hoveredEntry = null;
+    private ListItem hoveredItem = null;
 
     private float scrollOffset = 0.0f;
     private float targetScroll = 0.0f;
-    private float splitProgress = 0.0f;
-    private float splitStart = 0.0f;
-    private float splitTarget = 0.0f;
-    private long splitAnimStartMs = 0L;
 
     private float previewYaw = 0.0f;
     private boolean draggingPreview = false;
@@ -67,8 +70,6 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
 
     private UUID lastClickedId = null;
     private long lastClickMs = 0L;
-    private EmoteEntry pendingSelectEntry = null;
-    private long pendingSelectAtMs = 0L;
 
     public CustomAllEmotesScreen(Screen parent) {
         super(Component.literal("All Emotes"));
@@ -80,15 +81,22 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         super.init();
         EmoteCacheManager.rebuildIndexIfNeeded();
         String existingQuery = searchBox != null ? searchBox.getValue() : "";
-        filteredEntries = EmoteCacheManager.filter(existingQuery);
+        rebuildDisplayItems(existingQuery);
 
-        int searchW = computeSearchWidth(splitProgress);
-        int searchX = computeSearchX(splitProgress, searchW);
+        int searchX = 16;
+        int searchW = computeSearchWidth();
         searchBox = new EditBox(this.font, searchX, 14, searchW, 20, Component.literal("Search emotes..."));
         searchBox.setHint(Component.literal("Search emotes..."));
         searchBox.setValue(existingQuery);
         searchBox.setResponder(this::onSearchChanged);
         addRenderableWidget(searchBox);
+
+        viewModeButton = new ViewModeToggleButton(searchX + searchW + 4, 14, () -> {
+            gridHoverRenderer.reset();
+            scrollOffset = 0.0f;
+            targetScroll = 0.0f;
+        });
+        addRenderableWidget(viewModeButton);
 
         int btnW = 76;
         int btnH = 20;
@@ -105,8 +113,13 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         addRenderableWidget(cancelButton);
     }
 
-    private void onSearchChanged(String query) {
+    private void rebuildDisplayItems(String query) {
         filteredEntries = EmoteCacheManager.filter(query);
+        displayItems = CrafOpsCompatHelper.buildDisplayItems(filteredEntries, currentFolder, query);
+    }
+
+    private void onSearchChanged(String query) {
+        rebuildDisplayItems(query);
         scrollOffset = 0.0f;
         targetScroll = 0.0f;
     }
@@ -130,32 +143,18 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     }
 
     private void updateAnimations() {
-        if (pendingSelectEntry != null && (System.currentTimeMillis() - pendingSelectAtMs) >= DOUBLE_CLICK_MS) {
-            EmoteEntry toSelect = pendingSelectEntry;
-            pendingSelectEntry = null;
-            selectEmoteForPreview(toSelect);
-        }
-
-        if (splitProgress != splitTarget) {
-            long elapsed = System.currentTimeMillis() - splitAnimStartMs;
-            float t = Mth.clamp(elapsed / (float) TRANSITION_MS, 0.0f, 1.0f);
-            float eased = 1.0f - (float) Math.pow(1.0f - t, 3.0);
-            splitProgress = Mth.lerp(eased, splitStart, splitTarget);
-            if (t >= 1.0f) {
-                splitProgress = splitTarget;
-            }
-        }
-
         scrollOffset = Mth.lerp(0.35f, scrollOffset, targetScroll);
         if (Math.abs(scrollOffset - targetScroll) < 0.25f) {
             scrollOffset = targetScroll;
         }
 
         if (searchBox != null) {
-            int w = computeSearchWidth(splitProgress);
-            int x = computeSearchX(splitProgress, w);
-            searchBox.setX(x);
+            int w = computeSearchWidth();
+            searchBox.setX(16);
             searchBox.setWidth(w);
+            if (viewModeButton != null) {
+                viewModeButton.setX(16 + w + 4);
+            }
         }
     }
 
@@ -165,27 +164,13 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         return shown == total ? (total + " Emotes") : (shown + " / " + total);
     }
 
-    private int computeSearchWidth(float progress) {
+    private int computeSearchWidth() {
         int countW = this.font != null ? this.font.width(getCountLabel()) + 12 : 70;
-        int fullW = Math.min(420, (int) (this.width * 0.60f));
-        int splitW = Math.max(110, (int) (this.width * 0.48f) - 24 - countW);
-        return (int) Mth.lerp(progress, fullW, splitW);
-    }
-
-    private int computeSearchX(float progress, int searchW) {
-        int centerX = (this.width - searchW) / 2;
-        int leftX = 16;
-        return (int) Mth.lerp(progress, centerX, leftX);
-    }
-
-    private int getGridColumns() {
-        return splitProgress >= 0.5f ? 3 : 6;
+        return Math.max(96, (int) (this.width * 0.48f) - 24 - 24 - countW);
     }
 
     private int getGridWidth() {
-        float maxW = this.width - 32.0f;
-        float splitW = this.width * 0.48f - 24.0f;
-        return Math.max(180, (int) Mth.lerp(splitProgress, maxW, splitW));
+        return Math.max(180, (int) (this.width * 0.48f) - 24);
     }
 
     private int getGridTop() {
@@ -200,10 +185,10 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         return 8;
     }
 
-    private int getCardWidth(int cols, int gridWidth) {
+    private int getCardWidth(int gridWidth) {
         int gap = getCardGap();
         int usableW = Math.max(120, gridWidth - ScrollbarHelper.BAR_WIDTH - 6);
-        return Math.max(48, (usableW - gap * (cols - 1)) / cols);
+        return Math.max(48, (usableW - gap * (GRID_COLS - 1)) / GRID_COLS);
     }
 
     private int getCardHeight(int cardWidth) {
@@ -211,14 +196,18 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     }
 
     private float getMaxScroll() {
-        int cols = getGridColumns();
+        int viewH = Math.max(1, getGridBottom() - getGridTop());
+        if (EmoteViewMode.isTable()) {
+            int count = displayItems.size();
+            int totalH = count * EmoteTableRowRenderer.ROW_HEIGHT + Math.max(0, count - 1) * EmoteTableRowRenderer.ROW_GAP;
+            return Math.max(0.0f, totalH - viewH);
+        }
         int gridW = getGridWidth();
-        int cardW = getCardWidth(cols, gridW);
+        int cardW = getCardWidth(gridW);
         int cardH = getCardHeight(cardW);
         int gap = getCardGap();
-        int rows = (int) Math.ceil(filteredEntries.size() / (double) cols);
+        int rows = (int) Math.ceil(displayItems.size() / (double) GRID_COLS);
         int totalH = rows * cardH + Math.max(0, rows - 1) * gap;
-        int viewH = Math.max(1, getGridBottom() - getGridTop());
         return Math.max(0.0f, totalH - viewH);
     }
 
@@ -232,25 +221,28 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         guiGraphics.fill(0, 0, this.width, this.height, BG_80_BLACK);
         guiGraphics.pose().popPose();
 
-        // Diagnostic warning banner (only shown if BendyLib / PlayerAnimator missing or broken joints)
         renderWarningBanner(guiGraphics);
 
-        // Gallery Grid (left or full)
-        renderGalleryGrid(guiGraphics, mouseX, mouseY);
+        // Left side: Table or Gallery list
+        renderLeftList(guiGraphics, mouseX, mouseY);
 
-        // Split View Right Panel (animated reveal)
-        if (splitProgress > 0.02f && selectedEntry != null) {
-            renderSplitRightPanel(guiGraphics, mouseX, mouseY);
+        // Vertical divider line (always shown in Split View layout)
+        int dividerX = (int) (this.width * 0.50f);
+        guiGraphics.fill(dividerX, 14, dividerX + 1, this.height - 14, DIVIDER_COLOR);
+
+        // Right side: 3D Preview only when an emote is selected; otherwise blank
+        if (selectedEntry != null) {
+            renderSplitRightPanel(guiGraphics, dividerX);
+        } else {
+            splitPreviewRenderer.reset();
         }
 
-        // Render SearchBox & Bottom-Right Buttons on top
         super.render(guiGraphics, mouseX, mouseY, partialTick);
 
-        // Emote count next to search bar (both Gallery & Split View)
-        if (searchBox != null) {
+        if (viewModeButton != null) {
             String countText = getCountLabel();
-            int badgeX = searchBox.getX() + searchBox.getWidth() + 8;
-            int badgeY = searchBox.getY() + 6;
+            int badgeX = viewModeButton.getX() + viewModeButton.getWidth() + 8;
+            int badgeY = viewModeButton.getY() + 6;
             guiGraphics.drawString(this.font, countText, badgeX, badgeY, 0xFFD4D4D8, true);
         }
     }
@@ -270,7 +262,7 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         guiGraphics.drawString(this.font, clipped, bannerX + 5, bannerY + 5, 0xFFFDE68A, false);
     }
 
-    private void renderGalleryGrid(GuiGraphics guiGraphics, int mouseX, int mouseY) {
+    private void renderLeftList(GuiGraphics guiGraphics, int mouseX, int mouseY) {
         int gridX = 16;
         int gridY = getGridTop();
         int gridW = getGridWidth();
@@ -278,55 +270,77 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         int gridH = Math.max(1, gridBottom - gridY);
         int contentW = Math.max(120, gridW - ScrollbarHelper.BAR_WIDTH - 6);
 
-        int cols = getGridColumns();
-        int gap = getCardGap();
-        int cardW = getCardWidth(cols, gridW);
-        int cardH = getCardHeight(cardW);
-
         float maxScroll = getMaxScroll();
         targetScroll = Mth.clamp(targetScroll, 0.0f, maxScroll);
         scrollOffset = Mth.clamp(scrollOffset, 0.0f, maxScroll);
 
         boolean mouseInGrid = mouseX >= gridX && mouseX <= gridX + contentW && mouseY >= gridY && mouseY <= gridBottom;
-        EmoteEntry newHovered = null;
+        ListItem newHovered = null;
 
         guiGraphics.enableScissor(gridX, gridY, gridX + contentW, gridBottom);
         try {
-            int startRow = Math.max(0, (int) Math.floor(scrollOffset / (cardH + gap)));
-            int endRow = Math.min(
-                    (int) Math.ceil(filteredEntries.size() / (double) cols) - 1,
-                    (int) Math.ceil((scrollOffset + gridH) / (cardH + gap))
-            );
+            if (EmoteViewMode.isTable()) {
+                gridHoverRenderer.reset();
+                int step = EmoteTableRowRenderer.ROW_HEIGHT + EmoteTableRowRenderer.ROW_GAP;
+                int startIdx = Math.max(0, (int) Math.floor(scrollOffset / step));
+                int endIdx = Math.min(displayItems.size() - 1, (int) Math.ceil((scrollOffset + gridH) / step));
 
-            for (int row = startRow; row <= endRow; row++) {
-                for (int col = 0; col < cols; col++) {
-                    int idx = row * cols + col;
-                    if (idx >= filteredEntries.size()) break;
-
-                    EmoteEntry entry = filteredEntries.get(idx);
-                    int x = gridX + col * (cardW + gap);
-                    int y = (int) (gridY + row * (cardH + gap) - scrollOffset);
-
-                    boolean isHovered = mouseInGrid && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
+                for (int i = startIdx; i <= endIdx; i++) {
+                    ListItem item = displayItems.get(i);
+                    int y = (int) (gridY + i * step - scrollOffset);
+                    boolean isHovered = mouseInGrid && mouseX >= gridX && mouseX < gridX + contentW
+                            && mouseY >= y && mouseY < y + EmoteTableRowRenderer.ROW_HEIGHT;
                     if (isHovered) {
-                        newHovered = entry;
+                        newHovered = item;
                     }
-                    renderGalleryCard(guiGraphics, entry, x, y, cardW, cardH, gridY, gridBottom, isHovered);
+                    boolean isSelected = item.kind == ItemKind.EMOTE && selectedEntry != null
+                            && selectedEntry.holder.getUuid().equals(item.emote.holder.getUuid());
+                    EmoteTableRowRenderer.renderRow(guiGraphics, this.font, item, gridX, y, contentW, isHovered, isSelected);
+                }
+            } else {
+                int gap = getCardGap();
+                int cardW = getCardWidth(gridW);
+                int cardH = getCardHeight(cardW);
+                int startRow = Math.max(0, (int) Math.floor(scrollOffset / (cardH + gap)));
+                int endRow = Math.min(
+                        (int) Math.ceil(displayItems.size() / (double) GRID_COLS) - 1,
+                        (int) Math.ceil((scrollOffset + gridH) / (cardH + gap))
+                );
+
+                for (int row = startRow; row <= endRow; row++) {
+                    for (int col = 0; col < GRID_COLS; col++) {
+                        int idx = row * GRID_COLS + col;
+                        if (idx >= displayItems.size()) break;
+
+                        ListItem item = displayItems.get(idx);
+                        int x = gridX + col * (cardW + gap);
+                        int y = (int) (gridY + row * (cardH + gap) - scrollOffset);
+
+                        boolean isHovered = mouseInGrid && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
+                        if (isHovered) {
+                            newHovered = item;
+                        }
+                        if (item.kind == ItemKind.EMOTE) {
+                            renderGalleryCard(guiGraphics, item.emote, x, y, cardW, cardH, gridY, gridBottom, isHovered);
+                        } else {
+                            EmoteTableRowRenderer.renderFolderCard(guiGraphics, this.font, item, x, y, cardW, cardH, isHovered);
+                        }
+                    }
                 }
             }
         } finally {
             guiGraphics.disableScissor();
         }
 
-        hoveredEntry = newHovered;
-        if (hoveredEntry == null) {
+        hoveredItem = newHovered;
+        if (EmoteViewMode.isTable() || hoveredItem == null || hoveredItem.kind != ItemKind.EMOTE) {
             gridHoverRenderer.reset();
         }
 
         int barX = gridX + gridW - ScrollbarHelper.BAR_WIDTH;
         scrollbar.render(guiGraphics, barX, gridY, gridH, scrollOffset, maxScroll, mouseX, mouseY);
 
-        if (filteredEntries.isEmpty()) {
+        if (displayItems.isEmpty()) {
             guiGraphics.drawCenteredString(
                     this.font,
                     "No emotes match your search",
@@ -390,20 +404,14 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         }
     }
 
-    private void renderSplitRightPanel(GuiGraphics guiGraphics, int mouseX, int mouseY) {
-        int dividerX = (int) (this.width * 0.50f);
+    private void renderSplitRightPanel(GuiGraphics guiGraphics, int dividerX) {
         int panelX = dividerX + 12;
         int panelW = this.width - panelX - 16;
         int panelTop = 16;
         int panelBottom = this.height - 42;
 
-        // Vertical divider line
-        int divAlpha = (int) (0x88 * splitProgress) << 24;
-        guiGraphics.fill(dividerX, 14, dividerX + 1, this.height - 14, divAlpha | (DIVIDER_COLOR & 0x00FFFFFF));
-
         if (panelW < 60) return;
 
-        // 3D Preview Box (upper ~62% of right panel)
         int detailsH = 74;
         int previewH = Math.max(80, (panelBottom - panelTop) - detailsH - 8);
         guiGraphics.pose().pushPose();
@@ -428,10 +436,8 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
                 true
         );
 
-        // Drag hint
         guiGraphics.drawCenteredString(this.font, "Drag to rotate", panelX + panelW / 2, panelTop + previewH - 12, 0x88D4D4D8);
 
-        // Emote Details (bottom-right above buttons)
         int infoY = panelTop + previewH + 8;
         String title = this.font.plainSubstrByWidth(selectedEntry.displayName, panelW - 8);
         guiGraphics.drawString(this.font, title, panelX + 4, infoY, 0xFFFFFFFF, true);
@@ -471,8 +477,7 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
                 return true;
             }
 
-            // Check if dragging inside right preview panel
-            if (selectedEntry != null && splitProgress >= 0.5f) {
+            if (selectedEntry != null) {
                 int dividerX = (int) (this.width * 0.50f);
                 if (mouseX > dividerX + 12 && mouseY >= 16 && mouseY <= this.height - 42) {
                     draggingPreview = true;
@@ -481,44 +486,34 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
                 }
             }
 
-            // Check card click
-            if (hoveredEntry != null) {
+            if (hoveredItem != null) {
+                if (hoveredItem.kind == ItemKind.BACK || hoveredItem.kind == ItemKind.FOLDER) {
+                    currentFolder = hoveredItem.folderPath;
+                    rebuildDisplayItems(searchBox != null ? searchBox.getValue() : "");
+                    scrollOffset = 0.0f;
+                    targetScroll = 0.0f;
+                    return true;
+                }
+
+                EmoteEntry entry = hoveredItem.emote;
                 long now = System.currentTimeMillis();
-                UUID clickedId = hoveredEntry.holder.getUuid();
+                UUID clickedId = entry.holder.getUuid();
                 if (clickedId.equals(lastClickedId) && (now - lastClickMs) <= DOUBLE_CLICK_MS) {
-                    // Double-click: play emote in-world immediately without entering Split View
-                    pendingSelectEntry = null;
                     lastClickedId = null;
                     gridHoverRenderer.reset();
                     splitPreviewRenderer.reset();
-                    ClientEmoteAPI.playEmote(hoveredEntry.holder.getEmote());
+                    ClientEmoteAPI.playEmote(entry.holder.getEmote());
                     Minecraft.getInstance().setScreen(null);
                     return true;
                 }
 
                 lastClickedId = clickedId;
                 lastClickMs = now;
-                if (selectedEntry == null) {
-                    // Wait briefly for possible double-click before starting Split View transition
-                    pendingSelectEntry = hoveredEntry;
-                    pendingSelectAtMs = now;
-                } else {
-                    // Already in Split View: switch preview immediately
-                    selectEmoteForPreview(hoveredEntry);
-                }
+                this.selectedEntry = entry;
                 return true;
             }
         }
         return false;
-    }
-
-    private void selectEmoteForPreview(EmoteEntry entry) {
-        this.selectedEntry = entry;
-        if (this.splitTarget < 1.0f) {
-            this.splitStart = this.splitProgress;
-            this.splitTarget = 1.0f;
-            this.splitAnimStartMs = System.currentTimeMillis();
-        }
     }
 
     @Override
@@ -566,12 +561,8 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        // ESC closes Split View back to Gallery first, or closes screen
-        if (keyCode == 256 && selectedEntry != null && splitTarget > 0.5f) {
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE && selectedEntry != null) {
             selectedEntry = null;
-            splitStart = splitProgress;
-            splitTarget = 0.0f;
-            splitAnimStartMs = System.currentTimeMillis();
             splitPreviewRenderer.reset();
             return true;
         }
@@ -600,7 +591,7 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
-    // --- IScreenSlave<GuiGraphics, Screen> implementation for Emotecraft integration ---
+    // --- IScreenSlave<GuiGraphics, Screen> implementation ---
 
     @Override
     public Screen getScreen() {
@@ -623,24 +614,16 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     }
 
     @Override
-    public void setInitialFocus(IWidget widget) {
-        // No-op: managed by Screen.init
-    }
+    public void setInitialFocus(IWidget widget) {}
 
     @Override
-    public void setFocused(IWidget widget) {
-        // No-op: managed by Screen.init
-    }
+    public void setFocused(IWidget widget) {}
 
     @Override
-    public void addToChildren(IWidget widget) {
-        // No-op
-    }
+    public void addToChildren(IWidget widget) {}
 
     @Override
-    public void addToButtons(IButton button) {
-        // No-op
-    }
+    public void addToButtons(IButton button) {}
 
     @Override
     public void openParent() {
@@ -648,9 +631,7 @@ public class CustomAllEmotesScreen extends Screen implements IScreenSlave<GuiGra
     }
 
     @Override
-    public void addButtonsToChildren() {
-        // No-op
-    }
+    public void addButtonsToChildren() {}
 
     @Override
     public void emotesRenderBackgroundTexture(GuiGraphics guiGraphics) {

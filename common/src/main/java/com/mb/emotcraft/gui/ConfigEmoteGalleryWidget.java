@@ -1,5 +1,8 @@
 package com.mb.emotcraft.gui;
 
+import com.mb.emotcraft.CrafOpsCompatHelper;
+import com.mb.emotcraft.CrafOpsCompatHelper.ItemKind;
+import com.mb.emotcraft.CrafOpsCompatHelper.ListItem;
 import com.mb.emotcraft.EmoteCacheManager;
 import com.mb.emotcraft.EmoteCacheManager.EmoteEntry;
 import com.mb.emotcraft.render.PooledEmotePreviewRenderer;
@@ -20,8 +23,8 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * Fast, 3-column Gallery widget replacing Emotecraft's laggy 1-column ObjectSelectionList
- * on the Config Emote screen (EmoteMenuImpl).
+ * Emote list widget for the Config Emote screen (EmoteMenuImpl).
+ * Supports Table mode (default, no hover 3D preview), Gallery mode, and optional CrafOps-Compat folders.
  */
 public class ConfigEmoteGalleryWidget implements
         IEmoteListWidgetHelper<GuiGraphics, GuiEventListener>,
@@ -48,17 +51,49 @@ public class ConfigEmoteGalleryWidget implements
     private final int bottom;
 
     private List<EmoteEntry> filteredEntries = Collections.emptyList();
+    private List<ListItem> displayItems = Collections.emptyList();
+    private String currentFolder = "";
+    private String lastQuery = "";
+
     private EmoteEntry selectedEntry = null;
-    private EmoteEntry hoveredEntry = null;
+    private ListItem hoveredItem = null;
     private boolean focused = false;
     private float scrollOffset = 0.0f;
+    private Runnable onEmoteSelected;
 
     public ConfigEmoteGalleryWidget(int boxWidth, int boxHeight, int top, int bottom) {
         this.width = Math.max(160, boxWidth);
         this.top = top;
         this.bottom = bottom;
         EmoteCacheManager.rebuildIndexIfNeeded();
-        this.filteredEntries = EmoteCacheManager.filter("");
+        rebuildItems("");
+    }
+
+    public void setOnEmoteSelected(Runnable onEmoteSelected) {
+        this.onEmoteSelected = onEmoteSelected;
+    }
+
+    public int getFilteredCount() {
+        return filteredEntries.size();
+    }
+
+    public int getWidth() {
+        return width;
+    }
+
+    public int getLeft() {
+        return left;
+    }
+
+    public void resetScrollAndHover() {
+        HOVER_RENDERER.reset();
+        this.scrollOffset = 0.0f;
+    }
+
+    private void rebuildItems(String query) {
+        this.lastQuery = query == null ? "" : query;
+        this.filteredEntries = EmoteCacheManager.filter(this.lastQuery);
+        this.displayItems = CrafOpsCompatHelper.buildDisplayItems(this.filteredEntries, this.currentFolder, this.lastQuery);
     }
 
     @Override
@@ -74,14 +109,14 @@ public class ConfigEmoteGalleryWidget implements
     @Override
     public void setEmotes(Iterable<EmoteHolder> emotes, boolean showEmpty) {
         EmoteCacheManager.rebuildIndexIfNeeded();
-        this.filteredEntries = EmoteCacheManager.filter("");
+        rebuildItems(this.lastQuery);
         this.scrollOffset = 0.0f;
     }
 
     @Override
     public void filter(Supplier<String> querySupplier) {
         String query = querySupplier != null ? querySupplier.get() : "";
-        this.filteredEntries = EmoteCacheManager.filter(query);
+        rebuildItems(query);
         this.scrollOffset = Mth.clamp(this.scrollOffset, 0.0f, getMaxScroll());
     }
 
@@ -115,73 +150,98 @@ public class ConfigEmoteGalleryWidget implements
     public void renderThis(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
         int viewH = Math.max(1, bottom - top);
         int contentW = Math.max(120, width - ScrollbarHelper.BAR_WIDTH - 6);
-        int cardW = Math.max(42, (contentW - GAP * (COLS - 1)) / COLS);
-        int cardH = Math.max(66, (int) (cardW * 1.12f));
 
-        float maxScroll = getMaxScroll(cardH);
+        float maxScroll = getMaxScroll();
         scrollOffset = Mth.clamp(scrollOffset, 0.0f, maxScroll);
 
-        // Subtle dark container background (80% black)
         guiGraphics.fill(left, top, left + width, bottom, 0x88000000);
 
         boolean mouseInGrid = mouseX >= left && mouseX <= left + contentW && mouseY >= top && mouseY <= bottom;
-        EmoteEntry newHovered = null;
+        ListItem newHovered = null;
         Font font = Minecraft.getInstance().font;
 
         guiGraphics.enableScissor(left, top, left + contentW, bottom);
         try {
-            int totalRows = (int) Math.ceil(filteredEntries.size() / (double) COLS);
-            int startRow = Math.max(0, (int) Math.floor(scrollOffset / (cardH + GAP)));
-            int endRow = Math.min(totalRows - 1, (int) Math.ceil((scrollOffset + viewH) / (cardH + GAP)));
+            if (EmoteViewMode.isTable()) {
+                HOVER_RENDERER.reset();
+                int step = EmoteTableRowRenderer.ROW_HEIGHT + EmoteTableRowRenderer.ROW_GAP;
+                int startIdx = Math.max(0, (int) Math.floor(scrollOffset / step));
+                int endIdx = Math.min(displayItems.size() - 1, (int) Math.ceil((scrollOffset + viewH) / step));
 
-            for (int row = startRow; row <= endRow; row++) {
-                for (int col = 0; col < COLS; col++) {
-                    int idx = row * COLS + col;
-                    if (idx >= filteredEntries.size()) break;
-
-                    EmoteEntry entry = filteredEntries.get(idx);
-                    int x = left + col * (cardW + GAP);
-                    int y = (int) (top + row * (cardH + GAP) - scrollOffset);
-
-                    boolean isHovered = mouseInGrid && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
+                for (int i = startIdx; i <= endIdx; i++) {
+                    ListItem item = displayItems.get(i);
+                    int y = (int) (top + i * step - scrollOffset);
+                    boolean isHovered = mouseInGrid && mouseX >= left && mouseX < left + contentW
+                            && mouseY >= y && mouseY < y + EmoteTableRowRenderer.ROW_HEIGHT;
                     if (isHovered) {
-                        newHovered = entry;
+                        newHovered = item;
                     }
-                    boolean isSelected = selectedEntry != null && selectedEntry.holder.getUuid().equals(entry.holder.getUuid());
+                    boolean isSelected = item.kind == ItemKind.EMOTE && selectedEntry != null
+                            && selectedEntry.holder.getUuid().equals(item.emote.holder.getUuid());
+                    EmoteTableRowRenderer.renderRow(guiGraphics, font, item, left, y, contentW, isHovered, isSelected);
+                }
+            } else {
+                int cardW = getCardWidth();
+                int cardH = getCardHeight();
+                int totalRows = (int) Math.ceil(displayItems.size() / (double) COLS);
+                int startRow = Math.max(0, (int) Math.floor(scrollOffset / (cardH + GAP)));
+                int endRow = Math.min(totalRows - 1, (int) Math.ceil((scrollOffset + viewH) / (cardH + GAP)));
 
-                    int bg = isSelected ? CARD_SELECTED_BG : (isHovered ? CARD_HOVER_BG : CARD_BG);
-                    int border = isSelected ? CARD_SELECTED_BORDER : CARD_BORDER;
+                for (int row = startRow; row <= endRow; row++) {
+                    for (int col = 0; col < COLS; col++) {
+                        int idx = row * COLS + col;
+                        if (idx >= displayItems.size()) break;
 
-                    guiGraphics.fill(x, y, x + cardW, y + cardH, bg);
-                    guiGraphics.renderOutline(x, y, cardW, cardH, border);
+                        ListItem item = displayItems.get(idx);
+                        int x = left + col * (cardW + GAP);
+                        int y = (int) (top + row * (cardH + GAP) - scrollOffset);
 
-                    int modelAreaH = Math.max(26, cardH - 24);
-                    int clipTop = Math.max(top, y + 2);
-                    int clipBottom = Math.min(bottom, y + modelAreaH);
-                    if (clipBottom > clipTop + 4) {
-                        int scale = Math.max(13, Math.min(cardW, modelAreaH) / 3);
-                        HOVER_RENDERER.renderPreview(
-                                guiGraphics,
-                                entry.holder,
-                                x + 2,
-                                clipTop,
-                                cardW - 4,
-                                clipBottom - clipTop,
-                                x + cardW / 2,
-                                y + modelAreaH - 3,
-                                scale,
-                                0.0f,
-                                isHovered && !scrollbar.isDragging(),
-                                true
-                        );
-                    }
+                        boolean isHovered = mouseInGrid && mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH;
+                        if (isHovered) {
+                            newHovered = item;
+                        }
 
-                    String nameText = font.plainSubstrByWidth(entry.displayName, cardW - 6);
-                    guiGraphics.drawCenteredString(font, nameText, x + cardW / 2, y + cardH - 20, 0xFFFFFFFF);
+                        if (item.kind == ItemKind.EMOTE) {
+                            EmoteEntry entry = item.emote;
+                            boolean isSelected = selectedEntry != null && selectedEntry.holder.getUuid().equals(entry.holder.getUuid());
 
-                    if (!entry.author.isEmpty()) {
-                        String authorText = font.plainSubstrByWidth(entry.author, cardW - 6);
-                        guiGraphics.drawCenteredString(font, authorText, x + cardW / 2, y + cardH - 10, 0xFFA1A1AA);
+                            int bg = isSelected ? CARD_SELECTED_BG : (isHovered ? CARD_HOVER_BG : CARD_BG);
+                            int border = isSelected ? CARD_SELECTED_BORDER : CARD_BORDER;
+
+                            guiGraphics.fill(x, y, x + cardW, y + cardH, bg);
+                            guiGraphics.renderOutline(x, y, cardW, cardH, border);
+
+                            int modelAreaH = Math.max(26, cardH - 24);
+                            int clipTop = Math.max(top, y + 2);
+                            int clipBottom = Math.min(bottom, y + modelAreaH);
+                            if (clipBottom > clipTop + 4) {
+                                int scale = Math.max(13, Math.min(cardW, modelAreaH) / 3);
+                                HOVER_RENDERER.renderPreview(
+                                        guiGraphics,
+                                        entry.holder,
+                                        x + 2,
+                                        clipTop,
+                                        cardW - 4,
+                                        clipBottom - clipTop,
+                                        x + cardW / 2,
+                                        y + modelAreaH - 3,
+                                        scale,
+                                        0.0f,
+                                        isHovered && !scrollbar.isDragging(),
+                                        true
+                                );
+                            }
+
+                            String nameText = font.plainSubstrByWidth(entry.displayName, cardW - 6);
+                            guiGraphics.drawCenteredString(font, nameText, x + cardW / 2, y + cardH - 20, 0xFFFFFFFF);
+
+                            if (!entry.author.isEmpty()) {
+                                String authorText = font.plainSubstrByWidth(entry.author, cardW - 6);
+                                guiGraphics.drawCenteredString(font, authorText, x + cardW / 2, y + cardH - 10, 0xFFA1A1AA);
+                            }
+                        } else {
+                            EmoteTableRowRenderer.renderFolderCard(guiGraphics, font, item, x, y, cardW, cardH, isHovered);
+                        }
                     }
                 }
             }
@@ -189,8 +249,8 @@ public class ConfigEmoteGalleryWidget implements
             guiGraphics.disableScissor();
         }
 
-        hoveredEntry = newHovered;
-        if (hoveredEntry == null) {
+        hoveredItem = newHovered;
+        if (EmoteViewMode.isTable() || hoveredItem == null || hoveredItem.kind != ItemKind.EMOTE) {
             HOVER_RENDERER.reset();
         }
 
@@ -208,13 +268,15 @@ public class ConfigEmoteGalleryWidget implements
     }
 
     private float getMaxScroll() {
-        return getMaxScroll(getCardHeight());
-    }
-
-    private float getMaxScroll(int cardH) {
-        int rows = (int) Math.ceil(filteredEntries.size() / (double) COLS);
-        int totalH = rows * cardH + Math.max(0, rows - 1) * GAP;
         int viewH = Math.max(1, bottom - top);
+        if (EmoteViewMode.isTable()) {
+            int count = displayItems.size();
+            int totalH = count * EmoteTableRowRenderer.ROW_HEIGHT + Math.max(0, count - 1) * EmoteTableRowRenderer.ROW_GAP;
+            return Math.max(0.0f, totalH - viewH);
+        }
+        int cardH = getCardHeight();
+        int rows = (int) Math.ceil(displayItems.size() / (double) COLS);
+        int totalH = rows * cardH + Math.max(0, rows - 1) * GAP;
         return Math.max(0.0f, totalH - viewH);
     }
 
@@ -231,8 +293,17 @@ public class ConfigEmoteGalleryWidget implements
         }
 
         if ((button == 0 || button == 1) && mouseX >= left && mouseX <= left + width && mouseY >= top && mouseY <= bottom) {
-            if (hoveredEntry != null) {
-                selectedEntry = hoveredEntry;
+            if (hoveredItem != null) {
+                if (hoveredItem.kind == ItemKind.BACK || hoveredItem.kind == ItemKind.FOLDER) {
+                    currentFolder = hoveredItem.folderPath;
+                    rebuildItems(lastQuery);
+                    scrollOffset = 0.0f;
+                    return true;
+                }
+                selectedEntry = hoveredItem.emote;
+                if (onEmoteSelected != null) {
+                    onEmoteSelected.run();
+                }
                 return true;
             }
         }
@@ -310,7 +381,5 @@ public class ConfigEmoteGalleryWidget implements
     }
 
     @Override
-    public void updateNarration(NarrationElementOutput output) {
-        // No-op
-    }
+    public void updateNarration(NarrationElementOutput output) {}
 }
